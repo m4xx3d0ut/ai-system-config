@@ -1,0 +1,25 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: ai
+resources:
+  - ../../base/namespace.yaml
+  - ../../base/networkpolicy.yaml
+  - ../../base/config-routing.yaml
+  - ../../base/config-flags.yaml
+  - ../../base/config-otel-resource.yaml
+  - ../../base/config-schemas.yaml
+  - ../../base/gateway/deploy.yaml
+  - ../../base/gateway/service.yaml
+  - ../../base/gateway/ingress.yaml
+  - ../../base/gateway/hpa.yaml
+  - ../../base/retriever/deploy.yaml
+  - ../../base/retriever/service.yaml
+  - ../../base/retriever/hpa.yaml
+  - ../../base/leann-worker/deploy.yaml
+  - ../../base/flagger/canary-gateway.yaml
+  - ../../base/flagger/loadtester.yaml
+
+# Common labels/annotations (Optional)
+commonLabels:
+  app.kubernetes.io/part-of: ai-system
+

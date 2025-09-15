@@ -1,0 +1,39 @@
+apiVersion: flagger.app/v1beta1
+kind: Canary
+metadata:
+  name: gateway
+  namespace: ai
+spec:
+  provider: nginx
+  # Prometheus address used by Flagger for built-in SLOs
+  metricsServer: http://kube-prometheus-stack-prometheus.monitoring:9090
+  targetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: gateway
+  service:
+    port: 8080
+    # Optional: enable session stickiness, headers, etc.
+  analysis:
+    interval: 1m
+    threshold: 10           # max number of failed checks before rollback
+    iterations: 10          # total checks before promotion
+    maxWeight: 50           # canary traffic percentage
+    stepWeight: 10          # increase every iteration
+    metrics:
+      - name: request-success-rate
+        thresholdRange:
+          min: 99
+        interval: 1m
+      - name: request-duration
+        thresholdRange:
+          max: 1000
+        interval: 30s
+    webhooks:
+      - name: load-test
+        type: pre-rollout
+        url: http://flagger-loadtester.ai/
+        timeout: 10s
+        metadata:
+          cmd: "hey -z 45s -q 10 -c 2 http://gateway.ai:8080/healthz"
+

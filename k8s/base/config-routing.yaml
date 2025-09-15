@@ -1,0 +1,25 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: routing
+  namespace: ai
+  labels:
+    app.kubernetes.io/name: routing
+  annotations:
+    checksum/version: "v1"
+data:
+  routing.yaml: |
+    default:
+      # task → model weights (example)
+      classify:
+        - model: local:small
+          weight: 80
+        - model: api:gpt-4o-mini
+          weight: 20
+      chat:
+        - model: api:gpt-4.1-mini
+          weight: 100
+    thresholds:
+      escalate_on_confidence_below: 0.6
+      max_output_tokens: 1024
+

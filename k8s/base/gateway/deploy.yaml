@@ -1,0 +1,92 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateway
+  namespace: ai
+  labels:
+    app.kubernetes.io/name: gateway
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: gateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: gateway
+      annotations:
+        checksum/routing: "{{sha256 of routing.yaml if templated}}"
+        checksum/flags: "{{sha256 of flags.yaml if templated}}"
+    spec:
+      serviceAccountName: default
+      containers:
+        - name: gateway
+          image: reg.microk8s.core.home.arpa:32000/ai/gateway:1.0.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: ROUTING_PATH
+              value: /config/routing.yaml
+            - name: FLAGS_PATH
+              value: /config/flags.yaml
+            - name: SCHEMAS_DIR
+              value: /schemas
+            - name: OTEL_SERVICE_NAME
+              value: gateway
+            - name: OTEL_TRACES_SAMPLER
+              value: parentbased_traceidratio
+            - name: OTEL_TRACES_SAMPLER_ARG
+              value: "0.1"  # 10% sampling; tune as needed
+          envFrom:
+            - configMapRef:
+                name: otel-resource
+          volumeMounts:
+            - name: routing
+              mountPath: /config/routing.yaml
+              subPath: routing.yaml
+              readOnly: true
+            - name: flags
+              mountPath: /config/flags.yaml
+              subPath: flags.yaml
+              readOnly: true
+            - name: schemas
+              mountPath: /schemas
+              readOnly: true
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "256Mi"
+            limits:
+              cpu: "1"
+              memory: "512Mi"
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: 8080
+            initialDelaySeconds: 10
+            periodSeconds: 10
+      volumes:
+        - name: routing
+          configMap:
+            name: routing
+            items:
+              - key: routing.yaml
+                path: routing.yaml
+        - name: flags
+          configMap:
+            name: flags
+            items:
+              - key: flags.yaml
+                path: flags.yaml
+        - name: schemas
+          configMap:
+            name: schemas
+

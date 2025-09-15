@@ -1,0 +1,42 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: leann-worker
+  namespace: ai
+  labels:
+    app.kubernetes.io/name: leann-worker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: leann-worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: leann-worker
+    spec:
+      nodeSelector:
+        accelerator: nvidia
+      containers:
+        - name: leann
+          image: reg.microk8s.core.home.arpa:32000/ai/leann-worker:1.0.0
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: OTEL_SERVICE_NAME
+              value: leann-worker
+          envFrom:
+            - configMapRef:
+                name: otel-resource
+          resources:
+            requests:
+              cpu: "500m"
+              memory: "1Gi"
+              nvidia.com/gpu: 1
+            limits:
+              cpu: "2"
+              memory: "4Gi"
+              nvidia.com/gpu: 1
+          # TODO: MPS
+          # If you use CUDA MPS (time-slicing), configure at the device-plugin/host level.
+          # Optionally add CUDA envs here if your worker supports them.
+

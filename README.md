@@ -1509,64 +1509,39 @@ commonLabels:
 
 ---
 
-## 8) Flux Kustomization (clusters/prod)
+<!-- ## 8) Flux Kustomization (clusters/prod) -->
+<!---->
+<!-- ```yaml -->
+<!-- # clusters/prod/ai-system-kustomization.yaml -->
+<!-- apiVersion: kustomize.toolkit.fluxcd.io/v1 -->
+<!-- kind: Kustomization -->
+<!-- metadata: -->
+<!--   name: ai-system -->
+<!--   namespace: flux-system -->
+<!-- spec: -->
+<!--   interval: 1m -->
+<!--   path: ./k8s/overlays/prod -->
+<!--   prune: true -->
+<!--   sourceRef: -->
+<!--     kind: GitRepository -->
+<!--     name: flux-system -->
+<!--   wait: true -->
+<!--   timeout: 5m -->
+<!--   healthChecks: -->
+<!--     - apiVersion: apps/v1 -->
+<!--       kind: Deployment -->
+<!--       name: gateway -->
+<!--       namespace: ai -->
+<!--     - apiVersion: apps/v1 -->
+<!--       kind: Deployment -->
+<!--       name: retriever -->
+<!--       namespace: ai -->
+<!--     - apiVersion: apps/v1 -->
+<!--       kind: Deployment -->
+<!--       name: leann-worker -->
+<!--       namespace: ai -->
+<!-- ``` -->
 
-```yaml
-# clusters/prod/ai-system-kustomization.yaml
-apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata:
-  name: ai-system
-  namespace: flux-system
-spec:
-  interval: 1m
-  path: ./k8s/overlays/prod
-  prune: true
-  sourceRef:
-    kind: GitRepository
-    name: flux-system
-  wait: true
-  timeout: 5m
-  healthChecks:
-    - apiVersion: apps/v1
-      kind: Deployment
-      name: gateway
-      namespace: ai
-    - apiVersion: apps/v1
-      kind: Deployment
-      name: retriever
-      namespace: ai
-    - apiVersion: apps/v1
-      kind: Deployment
-      name: leann-worker
-      namespace: ai
-```
-
-# overlay
-cat > k8s/overlays/prod/kustomization.yaml <<'EOF'
-apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-namespace: ai
-resources:
-  - ../../base/namespace.yaml
-  - ../../base/networkpolicy.yaml
-  - ../../base/config-routing.yaml
-  - ../../base/config-flags.yaml
-  - ../../base/config-otel-resource.yaml
-  - ../../base/config-schemas.yaml
-  - ../../base/gateway/deploy.yaml
-  - ../../base/gateway/service.yaml
-  - ../../base/gateway/ingress.yaml
-  - ../../base/gateway/hpa.yaml
-  - ../../base/retriever/deploy.yaml
-  - ../../base/retriever/service.yaml
-  - ../../base/retriever/hpa.yaml
-  - ../../base/leann-worker/deploy.yaml
-  - ../../base/flagger/canary-gateway.yaml
-  - ../../base/flagger/loadtester.yaml
-commonLabels:
-  app.kubernetes.io/part-of: ai-system
-EOF
 
 # initial commit
 git add .

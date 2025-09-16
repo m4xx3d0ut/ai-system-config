@@ -17,7 +17,6 @@ resources:
   - ../../base/retriever/hpa.yaml
   - ../../base/leann-worker/deploy.yaml
   - ../../base/flagger/canary-gateway.yaml
-  - ../../base/flagger/loadtester.yaml
 
 # Common labels/annotations (Optional)
 commonLabels:

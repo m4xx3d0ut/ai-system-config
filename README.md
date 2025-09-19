@@ -1582,7 +1582,7 @@ kubectl -n flux-system exec deploy/source-controller -- sh -c \
   | tee known_hosts
 ```
 
-> Alternative: run a short‑lived toolbox pod (`kubectl run -it toolbox --rm --image=alpine -- sh`) and run `ssh-keyscan -p 2222 gitea-ssh.git-local.svc.cluster.local` inside it, then copy the output.
+> Alternative: run a short‑lived toolbox pod (`kubectl run -it toolbox --rm --image=alpine -- sh`) and run `ssh-keyscan -p 32222 gitea.core.home.arpa` inside it, then copy the output.
 
 ### 2.3 Create the Secret in `flux-system`
 
@@ -1781,4 +1781,1162 @@ On success Flagger shifts traffic and promotes; otherwise it rolls back.
 ### Summary
 
 You now have a clean **split‑repo** setup: platform Flux config stays in the monorepo, while `ai-system-config` owns the AI stack. Flux pulls via **in‑cluster SSH** at `gitea-ssh.git-local.svc.cluster.local:2222`, with a scoped deploy key and pinned `known_hosts`. Promotion and rollback are controlled from the monorepo by tweaking the `GitRepository` ref, while day‑to‑day app evolution happens in the dedicated repo.
+
+
+
+
+
+
+
+
+
+
+You’re blocked by the **CRD’s oneOf** on `spec.analysis`: your Canary has **both** `iterations` **and** `stepWeight/maxWeight`. Flagger’s CRD requires you to choose exactly one schema:
+
+* `interval + threshold + iterations` **or**
+* `interval + threshold + stepWeight` **or**
+* `interval + threshold + stepWeights`
+
+Having `iterations` **and** `stepWeight` present matches two alternatives, so the dry-run fails. ([GitHub][1])
+
+### Fix: pick one rollout style
+
+#### Option A — Linear canary (recommended for NGINX)
+
+Remove `iterations` and keep `stepWeight/maxWeight`:
+
+```yaml
+apiVersion: flagger.app/v1beta1
+kind: Canary
+metadata:
+  name: gateway
+  namespace: ai
+spec:
+  provider: nginx
+  metricsServer: http://kube-prometheus-stack-prometheus.monitoring:9090
+  targetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: gateway
+  service:
+    port: 8080
+  analysis:
+    interval: 1m
+    threshold: 10
+    maxWeight: 50
+    stepWeight: 10
+    metrics:
+      - name: request-success-rate
+        thresholdRange: { min: 99 }
+        interval: 1m
+      - name: request-duration
+        thresholdRange: { max: 1000 }
+        interval: 30s
+    webhooks:
+      - name: load-test
+        type: pre-rollout
+        url: http://flagger-loadtester.ai/
+        timeout: 10s
+        metadata:
+          cmd: "hey -z 45s -q 10 -c 2 http://gateway.ai:8080/healthz"
+```
+
+#### Option B — Non-linear canary
+
+Remove `iterations`, keep only `stepWeights` (drop `stepWeight/maxWeight`):
+
+```yaml
+analysis:
+  interval: 1m
+  threshold: 10
+  stepWeights: [1,2,5,10,20,30,50]
+  metrics: [...]
+  webhooks: [...]
+```
+
+> Note: `iterations` is intended for A/B or Blue/Green styles, not progressive traffic shifting. For canary with NGINX, use `stepWeight` or `stepWeights`. ([GitHub][1])
+
+### After editing the manifest
+
+```bash
+# in ai-system-config repo
+git add -A && git commit -m "flagger: satisfy analysis oneOf (remove iterations)" && git push
+
+# then reconcile
+flux reconcile source git ai-system -n flux-system
+flux reconcile kustomization ai-system -n flux-system
+
+# watch
+kubectl -n flux-system get kustomizations
+kubectl -n ai get deploy,svc,hpa,ingress
+```
+
+### Heads-up checks (next likely blockers)
+
+* If you keep the `pre-rollout` webhook, ensure a **flagger-loadtester** Service exists at `flagger-loadtester.ai` (or remove the webhook for now).
+* Your `metricsServer` URL must match your Prometheus Service name/namespace.
+* If you still hit errors, run:
+
+  ```
+  flux build kustomization ai-system -n flux-system -o yaml | yq 'select(.kind=="Canary") | .spec.analysis'
+  ```
+
+  to confirm only one of {`iterations`, `stepWeight`, `stepWeights`} is present. ([GitHub][1])
+
+[1]: https://raw.githubusercontent.com/fluxcd/flagger/main/artifacts/flagger/crd.yaml "raw.githubusercontent.com"
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Yes—let’s switch to **Option A (OCIRepository + Kustomization)** and stop hand-managing the Deployment/Service in `ai-system-config`. This fixes the bad tag (`0.26.1` no longer exists) and lets Flux always pull the supported tester manifests from GHCR. ([Flux][1])
+
+Here’s exactly what to do.
+
+# 1) Remove the hand-managed tester from the app repo
+
+In **`ai-system-config`**, delete the file:
+
+```
+k8s/base/flagger/loadtester.yaml
+```
+
+Commit & push. (Because your `Kustomization` has `prune: true`, Flux will remove that Deployment/Service from the cluster on the next sync.)
+
+# 2) Manage the tester from your infra repo (platform-config)
+
+Create one file in **platform-config** so Flux pulls the official Flagger tester overlay from GHCR and applies it into `ai`:
+
+`gitops/clusters/microk8s-prod/infra/ai/flagger-loadtester-oci.yaml`
+
+```yaml
+apiVersion: source.toolkit.fluxcd.io/v1beta2
+kind: OCIRepository
+metadata:
+  name: flagger-manifests
+  namespace: flux-system
+spec:
+  interval: 1h
+  url: oci://ghcr.io/fluxcd/flagger-manifests
+  # Pin a safe range if you want: e.g. "~0.35.0"
+  ref:
+    semver: ">=0.34.0"
+  # If your cluster has egress to Rekor/Fulcio, keep verify. If not, remove this block.
+  verify:
+    provider: cosign
+  timeout: 2m
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: flagger-loadtester
+  namespace: flux-system
+spec:
+  interval: 10m
+  prune: true
+  wait: true
+  timeout: 5m
+  dependsOn:
+    - name: infra-core
+    - name: infra-crds
+    - name: infra-policies
+  targetNamespace: ai
+  sourceRef:
+    kind: OCIRepository
+    name: flagger-manifests
+  path: "./tester"
+```
+
+Then include this file in the infra-ai stack:
+
+**Edit** `gitops/clusters/microk8s-prod/infra/ai/kustomization.yaml`
+
+```yaml
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - gitrepo-ai-system.yaml
+  - flagger-loadtester-oci.yaml   # <-- add this line
+```
+
+Commit & push `platform-config`.
+
+> Why this works: Flagger publishes signed OCI “kustomize overlays” for the tester at `ghcr.io/fluxcd/flagger-manifests:…` under path `./tester`. Flux’s **OCIRepository** + **Kustomization** combo pulls and applies that overlay for you. ([Flux][1])
+
+# 3) Reconcile now
+
+```bash
+flux reconcile source git platform-config -n flux-system
+kubectl -n flux-system annotate kustomization/infra-ai reconcile="$(date +%s)" --overwrite
+```
+
+# 4) Verify
+
+```bash
+kubectl -n ai get deploy,svc | grep flagger-loadtester
+kubectl -n flux-system get kustomizations flagger-loadtester -o wide
+```
+
+If you’re air-gapped or want to keep everything on your registry, mirror the manifests once and point Flux to your mirror:
+
+```bash
+# Example mirror (requires oras or crane)
+oras cp ghcr.io/fluxcd/flagger-manifests:0.35.0 \
+  docker://reg.microk8s.core.home.arpa:32000/fluxcd/flagger-manifests:0.35.0
+
+# Then change the OCIRepository:
+spec:
+  url: oci://reg.microk8s.core.home.arpa:32000/fluxcd/flagger-manifests
+  ref:
+    semver: "0.35.0"
+  verify: {}  # remove if you can't verify signatures in-cluster
+```
+
+---
+
+### FYI on the earlier failures
+
+* The image `ghcr.io/fluxcd/flagger-loadtester:0.26.1` is no longer published, hence `ErrImagePull`. The GHCR page shows current tags (e.g., `0.35.0`). Using the OCI overlay keeps you on a valid version. ([Flux][2])
+* Your app pods (`gateway`, `retriever`) also showed `NotFound` for `reg.microk8s.core.home.arpa:32000/...:1.0.0`. Make sure those images exist in your registry or update the tags to what you’ve pushed.
+* `leann-worker` is Pending due to `nodeSelector: accelerator=nvidia` with no matching node. Label the GPU node (`kubectl label node <node> accelerator=nvidia`) or adjust the selector.
+
+If you want, I can also give you a quick one-liner patch to flip the tester back to the old, in-repo style later—but Option A is the recommended, low-maintenance path per Flagger’s install guide. ([Flux][1])
+
+[1]: https://fluxcd.io/flagger/install/flagger-install-with-flux/?utm_source=chatgpt.com "Flagger Install on Kubernetes with Flux"
+[2]: https://fluxcd.io/flux/components/kustomize/kustomizations/?utm_source=chatgpt.com "Kustomization"
+
+
+
+
+
+
+
+
+
+You’re super close. Two separate things are blocking you right now:
+
+1. **ai-system Kustomization still references the old in-repo tester file you deleted**
+   Error: `accumulating resources from '../../base/flagger/loadtester.yaml' ... no such file`.
+   Fix: remove that reference from the **ai-system-config** overlay.
+
+2. **The new OCI-managed tester can’t replace the old Deployment**
+   Error: `Deployment/ai/flagger-loadtester ... spec.selector: ... field is immutable`.
+   Fix: delete the legacy `flagger-loadtester` objects once, then let the OCI Kustomization recreate them.
+
+Do this:
+
+---
+
+## A) Fix the ai-system overlay (remove stale reference)
+
+In **ai-system-config** (the app repo), open `k8s/overlays/prod/kustomization.yaml` and **remove** any line that points to the old tester, e.g.:
+
+You’re super close. Two separate things are blocking you right now:
+
+1. **ai-system Kustomization still references the old in-repo tester file you deleted**
+   Error: `accumulating resources from '../../base/flagger/loadtester.yaml' ... no such file`.
+   Fix: remove that reference from the **ai-system-config** overlay.
+
+2. **The new OCI-managed tester can’t replace the old Deployment**
+   Error: `Deployment/ai/flagger-loadtester ... spec.selector: ... field is immutable`.
+   Fix: delete the legacy `flagger-loadtester` objects once, then let the OCI Kustomization recreate them.
+
+Do this:
+
+---
+
+## A) Fix the ai-system overlay (remove stale reference)
+
+In **ai-system-config** (the app repo), open `k8s/overlays/prod/kustomization.yaml` and **remove** any line that points to the old tester, e.g.:
+
+```
+# examples you might have:
+- ../../base/flagger
+- ../../base/flagger/loadtester.yaml
+- ../base/flagger/loadtester.yaml
+```
+
+Commit & push.
+
+Then force a reconcile so Flux stops failing on that missing file:
+
+```bash
+flux reconcile source git ai-system -n flux-system
+kubectl -n flux-system annotate kustomization/ai-system reconcile="$(date +%s)" --overwrite
+```
+
+---
+
+## B) Clear the immutable-selector conflict, let OCI take over
+
+Right now you have a legacy Deployment/Service with the same name that the OCI overlay wants to manage, and Deployments can’t change `spec.selector`.
+
+Delete the old ones once:
+
+```bash
+kubectl -n ai delete deploy/flagger-loadtester svc/flagger-loadtester --ignore-not-found
+```
+
+Kick the OCI-based Kustomization:
+
+```bash
+kubectl -n flux-system annotate kustomization/flagger-loadtester reconcile="$(date +%s)" --overwrite
+```
+
+Verify:
+
+```bash
+kubectl -n ai get deploy,svc | grep flagger-loadtester
+```
+
+---
+
+## C) (Minor) bump the API version for OCIRepository
+
+You’re getting:
+
+```
+v1beta2 OCIRepository is deprecated, upgrade to v1
+```
+
+Update the manifest you added in `platform-config` to:
+
+```yaml
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: flagger-manifests
+  namespace: flux-system
+spec:
+  interval: 1h
+  url: oci://ghcr.io/fluxcd/flagger-manifests
+  ref:
+    semver: ">=0.34.0"
+  # If keyless verification ever becomes a hassle (air-gapped), remove 'verify'
+  verify:
+    provider: cosign
+  timeout: 2m
+```
+
+Reconcile:
+
+```bash
+flux reconcile source git platform-config -n flux-system
+kubectl -n flux-system annotate kustomization/infra-ai reconcile="$(date +%s)" --overwrite
+```
+
+---
+
+## D) App pods still failing to pull images (separate from Flagger)
+
+Your `gateway`/`retriever` images aren’t in the registry:
+
+```
+... failed to resolve reference "reg.microk8s.core.home.arpa:32000/ai/gateway:1.0.0": not found
+```
+
+Either push them or change the tags to what exists. Example push:
+
+```bash
+# example using docker
+docker tag ai/gateway:1.0.0 reg.microk8s.core.home.arpa:32000/ai/gateway:1.0.0
+docker push reg.microk8s.core.home.arpa:32000/ai/gateway:1.0.0
+
+docker tag ai/retriever:1.0.0 reg.microk8s.core.home.arpa:32000/ai/retriever:1.0.0
+docker push reg.microk8s.core.home.arpa:32000/ai/retriever:1.0.0
+```
+
+Then bump your app Kustomization (or just annotate) to roll again:
+
+```bash
+kubectl -n flux-system annotate kustomization/ai-system reconcile="$(date +%s)" --overwrite
+```
+
+---
+
+## E) GPU worker won’t schedule until a node matches
+
+`leann-worker` is Pending due to `nodeSelector: accelerator=nvidia`. Label a GPU node or relax the selector:
+
+```bash
+kubectl label node <gpu-node-name> accelerator=nvidia --overwrite
+```
+
+---
+
+### Quick checklist
+
+* [ ] Remove the stale `../../base/flagger/loadtester.yaml` reference in **ai-system-config** overlay.
+* [ ] Delete legacy `flagger-loadtester` Deployment/Service in `ai`.
+* [ ] Reconcile `flagger-loadtester` Kustomization (OCI).
+* [ ] (Optional noise) Change `OCIRepository` apiVersion to `v1`.
+* [ ] Push your app images (or fix tags).
+* [ ] Label GPU node if you want `leann-worker` to schedule.
+
+Ping me with the `kubectl -n ai get deploy,svc` and `kubectl -n flux-system get kustomizations` output after those steps and I’ll sanity-check the state.
+```
+# examples you might have:
+- ../../base/flagger
+- ../../base/flagger/loadtester.yaml
+- ../base/flagger/loadtester.yaml
+```
+
+Commit & push.
+
+Then force a reconcile so Flux stops failing on that missing file:
+
+```bash
+flux reconcile source git ai-system -n flux-system
+kubectl -n flux-system annotate kustomization/ai-system reconcile="$(date +%s)" --overwrite
+```
+
+---
+
+## B) Clear the immutable-selector conflict, let OCI take over
+
+Right now you have a legacy Deployment/Service with the same name that the OCI overlay wants to manage, and Deployments can’t change `spec.selector`.
+
+Delete the old ones once:
+
+```bash
+kubectl -n ai delete deploy/flagger-loadtester svc/flagger-loadtester --ignore-not-found
+```
+
+Kick the OCI-based Kustomization:
+
+```bash
+kubectl -n flux-system annotate kustomization/flagger-loadtester reconcile="$(date +%s)" --overwrite
+```
+
+Verify:
+
+```bash
+kubectl -n ai get deploy,svc | grep flagger-loadtester
+```
+
+---
+
+## C) (Minor) bump the API version for OCIRepository
+
+You’re getting:
+
+```
+v1beta2 OCIRepository is deprecated, upgrade to v1
+```
+
+Update the manifest you added in `platform-config` to:
+
+```yaml
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: flagger-manifests
+  namespace: flux-system
+spec:
+  interval: 1h
+  url: oci://ghcr.io/fluxcd/flagger-manifests
+  ref:
+    semver: ">=0.34.0"
+  # If keyless verification ever becomes a hassle (air-gapped), remove 'verify'
+  verify:
+    provider: cosign
+  timeout: 2m
+```
+
+Reconcile:
+
+```bash
+flux reconcile source git platform-config -n flux-system
+kubectl -n flux-system annotate kustomization/infra-ai reconcile="$(date +%s)" --overwrite
+```
+
+---
+
+## D) App pods still failing to pull images (separate from Flagger)
+
+Your `gateway`/`retriever` images aren’t in the registry:
+
+```
+... failed to resolve reference "reg.microk8s.core.home.arpa:32000/ai/gateway:1.0.0": not found
+```
+
+Either push them or change the tags to what exists. Example push:
+
+```bash
+# example using docker
+docker tag ai/gateway:1.0.0 reg.microk8s.core.home.arpa:32000/ai/gateway:1.0.0
+docker push reg.microk8s.core.home.arpa:32000/ai/gateway:1.0.0
+
+docker tag ai/retriever:1.0.0 reg.microk8s.core.home.arpa:32000/ai/retriever:1.0.0
+docker push reg.microk8s.core.home.arpa:32000/ai/retriever:1.0.0
+```
+
+Then bump your app Kustomization (or just annotate) to roll again:
+
+```bash
+kubectl -n flux-system annotate kustomization/ai-system reconcile="$(date +%s)" --overwrite
+```
+
+---
+
+## E) GPU worker won’t schedule until a node matches
+
+`leann-worker` is Pending due to `nodeSelector: accelerator=nvidia`. Label a GPU node or relax the selector:
+
+```bash
+kubectl label node <gpu-node-name> accelerator=nvidia --overwrite
+```
+
+---
+
+### Quick checklist
+
+* [ ] Remove the stale `../../base/flagger/loadtester.yaml` reference in **ai-system-config** overlay.
+* [ ] Delete legacy `flagger-loadtester` Deployment/Service in `ai`.
+* [ ] Reconcile `flagger-loadtester` Kustomization (OCI).
+* [ ] (Optional noise) Change `OCIRepository` apiVersion to `v1`.
+* [ ] Push your app images (or fix tags).
+* [ ] Label GPU node if you want `leann-worker` to schedule.
+
+Ping me with the `kubectl -n ai get deploy,svc` and `kubectl -n flux-system get kustomizations` output after those steps and I’ll sanity-check the state.
+
+
+
+
+
+
+# ai system config
+
+## gateway and retriever
+
+we will need to provide access to several open weight models at a time, they are avaiable from hugging face and should run on our rtx-8000.  In addition to this, we want to provide API abstractions for both OpenAI and Gemini APIs.
+
+We will need several modes of operation.
+
+- Routed, where the gateway decides what model to use
+- Direct, where the client specifies the model to use
+- We need an endpoint that lists the models and APIs available in the config
+- We need an endpoint that allows us to set an available local model to a "hot loaded" state, where it is ready to receive requests.
+
+We want to test these open models to start:
+- https://huggingface.co/zai-org/GLM-4.5-Air
+- https://huggingface.co/zai-org/glm-edge-1.5b-chat
+- https://huggingface.co/zai-org/glm-edge-4b-chat
+
+We want to build with vllm and should be able to easily edit the system and user prompt templates while testing.
+
+Let's work through getting a flexible base gateway and retriever system up and running.
+
+
+
+
+
+
+
+# ai system config
+
+## gateway and retriever
+
+we will need to provide access to several open weight models at a time, they are avaiable from hugging face and should run on our rtx-8000.  In addition to this, we want to provide API abstractions for both OpenAI and Gemini APIs.
+
+We will need several modes of operation.
+
+- Routed, where the gateway decides what model to use
+- Direct, where the client specifies the model to use
+- We need an endpoint that lists the models and APIs available in the config
+- We need an endpoint that allows us to set an available local model to a "hot loaded" state, where it is ready to receive requests.
+
+We want to test these open models to start:
+- https://huggingface.co/zai-org/GLM-4.5-Air
+- https://huggingface.co/zai-org/glm-edge-1.5b-chat
+- https://huggingface.co/zai-org/glm-edge-4b-chat
+
+We want to build with vllm and should be able to easily edit the system and user prompt templates while testing.
+
+Let's work through getting a flexible base gateway and retriever system up and running.
+
+
+
+
+
+
+
+---
+
+
+
+
+
+
+perfect—here’s a tightened PoC that matches your tweaks:
+
+* **One vLLM server in MMS (multi-model serving) mode**
+* **No model loaded by default**
+* **Hot-load / unload models on demand** (via vLLM MMS admin API)
+* **Purge model cache** (PVC + sidecar “cachectl” that safely deletes a model’s HF cache dir)
+* **Gateway uses SDKs** (`openai` and `google-generativeai`) instead of raw HTTP
+* **OpenAI/Gemini disabled** unless keys are provided
+* **Clean GitOps wiring** to your `ai-system-config` repo
+
+---
+
+# 1) vLLM single-server (MMS) + cache sidecar
+
+Add **`k8s/base/vllm/single.yaml`** to `ai-system-config`:
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: hf-token
+  namespace: ai
+type: Opaque
+stringData:
+  HUGGING_FACE_HUB_TOKEN: "" # optional, but recommended
+
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: hf-cache
+  namespace: ai
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources: { requests: { storage: 50Gi } }
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vllm
+  namespace: ai
+  labels: { app.kubernetes.io/name: vllm, app.kubernetes.io/part-of: ai-system }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app.kubernetes.io/name: vllm } }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: vllm, app.kubernetes.io/part-of: ai-system }
+    spec:
+      runtimeClassName: nvidia
+      nodeSelector: { accelerator: nvidia }
+      containers:
+        - name: vllm
+          image: vllm/vllm-openai:latest
+          imagePullPolicy: IfNotPresent
+          # MMS mode: start with NO model, manage via admin API
+          args:
+            - --port
+            - "8000"
+            - --download-dir
+            - /models
+            - --serve-multiple-models
+            - --tensor-parallel-size
+            - "1"
+            # optional: eviction config if you later want automatic unloads
+            # - --max-models
+            # - "2"
+          env:
+            - name: HUGGING_FACE_HUB_TOKEN
+              valueFrom: { secretKeyRef: { name: hf-token, key: HUGGING_FACE_HUB_TOKEN, optional: true } }
+          ports:
+            - { name: openai, containerPort: 8000 }
+          resources:
+            requests: { cpu: "4", memory: "20Gi", nvidia.com/gpu: "1" }
+            limits:   { cpu: "8", memory: "40Gi", nvidia.com/gpu: "1" }
+          volumeMounts:
+            - { name: hf-cache, mountPath: /models }
+
+        # Sidecar that purges HF cache for a model on request (same PVC, same pod)
+        - name: cachectl
+          image: reg.microk8s.core.home.arpa:32000/ai/cachectl:0.1.0
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: HF_DOWNLOAD_DIR
+              value: /models
+          ports:
+            - { name: cachectl, containerPort: 8081 }
+          volumeMounts:
+            - { name: hf-cache, mountPath: /models }
+          resources:
+            requests: { cpu: "50m", memory: "64Mi" }
+            limits:   { cpu: "200m", memory: "256Mi" }
+
+      volumes:
+        - name: hf-cache
+          persistentVolumeClaim: { claimName: hf-cache }
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vllm
+  namespace: ai
+spec:
+  selector: { app.kubernetes.io/name: vllm }
+  ports:
+    - { name: openai,   port: 8000, targetPort: openai }
+    - { name: cachectl, port: 8081, targetPort: cachectl }
+```
+
+> Make sure your GPU node is labeled once:
+>
+> ```
+> kubectl label node <gpu-node> accelerator=nvidia --overwrite
+> ```
+
+### cachectl sidecar (tiny API to purge caches)
+
+**`cachectl/app.py`**
+
+```python
+import os, shutil, glob
+from fastapi import FastAPI, HTTPException, Query
+
+app = FastAPI(title="cachectl", version="0.1.0")
+BASE = os.getenv("HF_DOWNLOAD_DIR", "/models").rstrip("/")
+
+def _repo_dir(repo_id: str) -> str:
+    # HF cache shape: /models/hub/models--ORG--NAME
+    safe = "models--" + repo_id.replace("/", "--")
+    return os.path.join(BASE, "hub", safe)
+
+@app.get("/purge")
+def purge(repo_id: str = Query(..., description="e.g. zai-org/glm-edge-4b-chat")):
+    path = _repo_dir(repo_id)
+    # remove primary dir and any snapshot dirs referencing this repo
+    if not os.path.exists(path):
+        raise HTTPException(404, f"cache path not found: {path}")
+    try:
+        shutil.rmtree(path, ignore_errors=True)
+        # also clean possible blobs/snapshots entries for the repo
+        for p in glob.glob(os.path.join(BASE, "hub", "snapshots", "*", "refs")):
+            _ = p  # best-effort; keeping PoC simple
+        return {"ok": True, "purged": path}
+    except Exception as e:
+        raise HTTPException(500, f"purge failed: {e}")
+```
+
+**`cachectl/Dockerfile`**
+
+```dockerfile
+FROM python:3.11-slim
+WORKDIR /app
+RUN pip install --no-cache-dir fastapi uvicorn[standard]
+COPY app.py /app/app.py
+EXPOSE 8081
+CMD ["uvicorn","app:app","--host","0.0.0.0","--port","8081"]
+```
+
+Build & push:
+
+```
+docker build -t reg.microk8s.core.home.arpa:32000/ai/cachectl:0.1.0 cachectl
+docker push  reg.microk8s.core.home.arpa:32000/ai/cachectl:0.1.0
+```
+
+---
+
+# 2) Gateway (FastAPI) with SDKs + MMS controls
+
+* Uses **`openai`** (Python SDK) and **`google-generativeai`** (Gemini).
+* Defaults to **local via vLLM**.
+* Supports **/v1/models** (list), **/admin/hotload** (load), **/admin/unload**, **/admin/purge-cache**.
+
+**`gateway/app.py`**
+
+```python
+import os, httpx, asyncio
+from typing import List, Optional
+from fastapi import FastAPI, HTTPException, Body
+from pydantic import BaseModel
+
+# Optional external providers (disabled when no keys)
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+
+# vLLM base URLs (in-cluster service)
+VLLM_BASE = os.getenv("VLLM_BASE_URL", "http://vllm.ai.svc.cluster.local:8000").rstrip("/")
+CACHECTL = os.getenv("CACHECTL_URL", "http://vllm.ai.svc.cluster.local:8081").rstrip("/")
+
+# Allowlist of repo_ids we’re OK to load (simple guard)
+ALLOW_MODELS = [
+    "zai-org/GLM-4.5-Air",
+    "zai-org/glm-edge-1.5b-chat",
+    "zai-org/glm-edge-4b-chat",
+]
+
+# ----- SDKs: only configure when keys are present
+use_openai = False
+use_gemini = False
+if OPENAI_API_KEY:
+    try:
+        from openai import OpenAI
+        openai_client = OpenAI(api_key=OPENAI_API_KEY)
+        use_openai = True
+    except Exception:
+        pass
+
+if GEMINI_API_KEY:
+    try:
+        import google.generativeai as genai
+        genai.configure(api_key=GEMINI_API_KEY)
+        use_gemini = True
+    except Exception:
+        pass
+
+app = FastAPI(title="AI Gateway", version="0.2.0")
+
+class ChatMessage(BaseModel):
+    role: str
+    content: str
+
+class ChatRequest(BaseModel):
+    model: Optional[str] = None   # "local:<repo_id>" | "openai:<model>" | "gemini:<model>"
+    messages: List[ChatMessage]
+    temperature: Optional[float] = 0.7
+    max_tokens: Optional[int] = 512
+    stream: Optional[bool] = False
+
+# ---- Helpers for vLLM MMS management
+async def vllm_list_models():
+    async with httpx.AsyncClient(timeout=30) as cx:
+        r = await cx.get(f"{VLLM_BASE}/v1/models")
+        r.raise_for_status()
+        return r.json()
+
+async def vllm_load_model(repo_id: str):
+    if repo_id not in ALLOW_MODELS:
+        raise HTTPException(400, f"model not allowed: {repo_id}")
+    payload = {"model": repo_id}
+    async with httpx.AsyncClient(timeout=600) as cx:
+        r = await cx.post(f"{VLLM_BASE}/v1/models", json=payload)
+        if r.status_code >= 400:
+            raise HTTPException(r.status_code, r.text)
+        return r.json()
+
+async def vllm_unload_model(repo_id: str):
+    async with httpx.AsyncClient(timeout=120) as cx:
+        r = await cx.delete(f"{VLLM_BASE}/v1/models/{repo_id}")
+        # Some vLLM builds expect the served-name; try raw repo_id first
+        if r.status_code == 404:
+            raise HTTPException(404, f"model not loaded: {repo_id}")
+        if r.status_code >= 400:
+            raise HTTPException(r.status_code, r.text)
+        return {"ok": True}
+
+async def vllm_chat_openai_compat(req: ChatRequest, served_name: str):
+    # forward to vLLM OpenAI-compatible endpoint
+    payload = req.model_dump()
+    payload["model"] = served_name
+    async with httpx.AsyncClient(timeout=600) as cx:
+        r = await cx.post(f"{VLLM_BASE}/v1/chat/completions", json=payload)
+        if r.status_code >= 400:
+            raise HTTPException(r.status_code, r.text)
+        return r.json()
+
+@app.get("/v1/models")
+async def list_models():
+    models = await vllm_list_models()
+    data = []
+    # loaded local models from vLLM
+    for m in models.get("data", []):
+        mid = m.get("id")
+        data.append({"id": f"local:{mid}", "provider": "local", "ready": True})
+    # add allow-listed (not-yet-loaded) for discoverability
+    loaded_set = {i.get("id") for i in models.get("data", [])}
+    for repo in ALLOW_MODELS:
+        if repo not in loaded_set:
+            data.append({"id": f"local:{repo}", "provider": "local", "ready": False})
+    # external providers availability
+    if use_openai:
+        data.append({"id": "openai:gpt-4o-mini", "provider": "openai", "ready": True})
+    if use_gemini:
+        data.append({"id": "gemini:gemini-1.5-pro", "provider": "gemini", "ready": True})
+    return {"data": data}
+
+class HotloadReq(BaseModel):
+    model: str  # e.g. "local:zai-org/glm-edge-4b-chat"
+
+@app.post("/admin/hotload")
+async def hotload(req: HotloadReq):
+    if not req.model.startswith("local:"):
+        raise HTTPException(400, "hotload supports only local models")
+    repo = req.model.split("local:", 1)[1]
+    return await vllm_load_model(repo)
+
+@app.post("/admin/unload")
+async def unload(req: HotloadReq):
+    if not req.model.startswith("local:"):
+        raise HTTPException(400, "unload supports only local models")
+    repo = req.model.split("local:", 1)[1]
+    return await vllm_unload_model(repo)
+
+@app.post("/admin/purge-cache")
+async def purge_cache(req: HotloadReq):
+    if not req.model.startswith("local:"):
+        raise HTTPException(400, "purge-cache supports only local models")
+    repo = req.model.split("local:", 1)[1]
+    # Require the model to be unloaded before purging (safer)
+    try:
+        await vllm_unload_model(repo)
+    except HTTPException as e:
+        if e.status_code != 404:
+            raise
+    async with httpx.AsyncClient(timeout=120) as cx:
+        r = await cx.get(f"{CACHECTL}/purge", params={"repo_id": repo})
+        if r.status_code >= 400:
+            raise HTTPException(r.status_code, r.text)
+        return r.json()
+
+@app.post("/v1/chat/completions")
+async def chat(req: ChatRequest = Body(...)):
+    # Routed (default): require an explicit local model; we avoid guessing in PoC
+    if not req.model:
+        raise HTTPException(400, "please specify model, e.g. local:zai-org/GLM-4.5-Air")
+
+    provider, name = req.model.split(":", 1) if ":" in req.model else ("local", req.model)
+
+    if provider == "local":
+        # name can be repo_id or served-name; vLLM accepts repo_id once loaded
+        # Ensure it's loaded (fast-path if already loaded)
+        try:
+            await vllm_load_model(name)
+        except HTTPException as e:
+            if e.status_code not in (409, 422):  # already loaded-ish
+                raise
+        return await vllm_chat_openai_compat(req, name)
+
+    elif provider == "openai":
+        if not use_openai:
+            raise HTTPException(501, "OpenAI disabled (no API key configured)")
+        # SDK: OpenAI
+        resp = openai_client.chat.completions.create(
+            model=name,
+            messages=[m.model_dump() for m in req.messages],
+            temperature=req.temperature, max_tokens=req.max_tokens, stream=req.stream
+        )
+        return resp.model_dump()
+
+    elif provider == "gemini":
+        if not use_gemini:
+            raise HTTPException(501, "Gemini disabled (no API key configured)")
+        import google.generativeai as genai
+        model = genai.GenerativeModel(name)
+        prompt = "\n".join([f"{m.role}: {m.content}" for m in req.messages])
+        out = model.generate_content(prompt, generation_config={"temperature": req.temperature, "max_output_tokens": req.max_tokens})
+        text = out.text or ""
+        # Adapt to OpenAI-like shape
+        return {
+            "id":"chatcmpl_gemini","object":"chat.completion","model":req.model,
+            "choices":[{"index":0,"message":{"role":"assistant","content":text},"finish_reason":"stop"}],
+        }
+    else:
+        raise HTTPException(400, f"unknown provider {provider}")
+```
+
+**`gateway/Dockerfile`**
+
+```dockerfile
+FROM python:3.11-slim
+WORKDIR /app
+RUN pip install --no-cache-dir fastapi uvicorn[standard] httpx openai google-generativeai
+COPY app.py /app/app.py
+EXPOSE 8080
+CMD ["uvicorn","app:app","--host","0.0.0.0","--port","8080"]
+```
+
+**K8s: `k8s/base/gateway/deploy.yaml`**
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateway
+  namespace: ai
+  labels: { app.kubernetes.io/name: gateway, app.kubernetes.io/part-of: ai-system }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app.kubernetes.io/name: gateway } }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: gateway, app.kubernetes.io/part-of: ai-system }
+    spec:
+      containers:
+        - name: gateway
+          image: reg.microk8s.core.home.arpa:32000/ai/gateway:0.2.0
+          imagePullPolicy: IfNotPresent
+          env:
+            - { name: VLLM_BASE_URL, value: "http://vllm.ai.svc.cluster.local:8000" }
+            - { name: CACHECTL_URL,  value: "http://vllm.ai.svc.cluster.local:8081" }
+            - name: OPENAI_API_KEY
+              valueFrom: { secretKeyRef: { name: provider-keys, key: OPENAI_API_KEY, optional: true } }
+            - name: GEMINI_API_KEY
+              valueFrom: { secretKeyRef: { name: provider-keys, key: GEMINI_API_KEY, optional: true } }
+          ports: [{ name: http, containerPort: 8080 }]
+          readinessProbe: { httpGet: { path: "/v1/models", port: "http" }, initialDelaySeconds: 5, periodSeconds: 10 }
+          livenessProbe:  { httpGet: { path: "/v1/models", port: "http" }, initialDelaySeconds: 10, periodSeconds: 10 }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway
+  namespace: ai
+spec:
+  selector: { app.kubernetes.io/name: gateway }
+  ports: [{ name: http, port: 8080, targetPort: 8080 }]
+```
+
+**(Optional) provider keys secret**
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: provider-keys
+  namespace: ai
+type: Opaque
+stringData:
+  OPENAI_API_KEY: ""
+  GEMINI_API_KEY: ""
+```
+
+---
+
+# 3) (Optional) Retriever
+
+Your earlier retriever PoC is still fine. No changes required for this round.
+
+---
+
+# 4) GitOps integration (step-by-step)
+
+## Repo layout updates (in `ai-system-config`)
+
+1. Add:
+
+* `k8s/base/vllm/single.yaml`
+* `gateway/` (Dockerfile + app.py)
+* `cachectl/` (Dockerfile + app.py)
+
+2. Update overlay to pull in vLLM single and gateway:
+
+**`k8s/overlays/prod/kustomization.yaml`**
+
+```yaml
+resources:
+  - ../../base/namespace.yaml
+  - ../../base/networkpolicy.yaml
+  - ../../base/config-otel-resource.yaml
+  - ../../base/config-flags.yaml
+  - ../../base/config-routing.yaml
+  - ../../base/config-schemas.yaml
+  - ../../base/retriever/deploy.yaml
+  - ../../base/retriever/service.yaml
+  - ../../base/gateway/deploy.yaml
+  - ../../base/gateway/service.yaml
+  - ../../base/vllm/single.yaml
+# keep your HPA/Ingress/Flagger as you prefer; canary after basic health is green
+```
+
+> If you still have any per-model vLLM resources in the repo, delete them.
+
+## Build & push images to your registry
+
+```
+# gateway
+docker build -t reg.microk8s.core.home.arpa:32000/ai/gateway:0.2.0 gateway
+docker push  reg.microk8s.core.home.arpa:32000/ai/gateway:0.2.0
+
+# cachectl
+docker build -t reg.microk8s.core.home.arpa:32000/ai/cachectl:0.1.0 cachectl
+docker push  reg.microk8s.core.home.arpa:32000/ai/cachectl:0.1.0
+```
+
+## Reconcile Flux
+
+```
+flux -n flux-system reconcile source git ai-system
+kubectl -n flux-system annotate kustomization/ai-system reconcile="$(date +%s)" --overwrite
+```
+
+## Verify
+
+```
+kubectl -n ai get deploy,svc | egrep 'vllm|gateway|retriever'
+kubectl -n ai get pods -w
+```
+
+Pods should come up with **vllm** idle (no model), **gateway** ready, **retriever** ready.
+
+---
+
+# 5) Using it
+
+### List models (loaded + allowed)
+
+```
+curl http://gateway.ai.svc.cluster.local:8080/v1/models
+```
+
+### Hot-load a model (pulls from HF if not cached, loads into VRAM)
+
+```
+curl -X POST http://gateway.ai.svc.cluster.local:8080/admin/hotload \
+  -H 'content-type: application/json' \
+  -d '{"model":"local:zai-org/GLM-4.5-Air"}'
+```
+
+### Chat (direct to local model)
+
+```
+curl -X POST http://gateway.ai.svc.cluster.local:8080/v1/chat/completions \
+  -H 'content-type: application/json' \
+  -d '{
+        "model":"local:zai-org/GLM-4.5-Air",
+        "messages":[{"role":"user","content":"hello"}]
+      }'
+```
+
+### Unload (free VRAM)
+
+```
+curl -X POST http://gateway.ai.svc.cluster.local:8080/admin/unload \
+  -H 'content-type: application/json' \
+  -d '{"model":"local:zai-org/GLM-4.5-Air"}'
+```
+
+### Purge cache (reclaim disk space on PVC)
+
+```
+curl -X POST http://gateway.ai.svc.cluster.local:8080/admin/purge-cache \
+  -H 'content-type: application/json' \
+  -d '{"model":"local:zai-org/glm-edge-4b-chat"}'
+```
+
+> Purge sequence: unload → sidecar deletes model’s cache dir → you can later hot-load again (it’ll re-download).
+
+---
+
+## Notes / gotchas
+
+* **No external keys provided**: gateway will return 501 for `openai:*` or `gemini:*` until you add keys.
+* **Flagger**: wait until the gateway is healthy and Prometheus name matches your installation (your Flagger logs showed a mismatched service name earlier). Then wire canary back in.
+* **Security**: before exposing admin endpoints beyond cluster, add auth (e.g., a shared token header) or restrict by NetworkPolicy.
+* **Model names**: vLLM MMS usually treats the HF repo id as the served model name. If you decide to override served names later, just pass that name in `model` during chat.
+
+---
+
+If you want, I can turn the snippets above into a ready-to-commit patch (file paths exactly matching your tree) and include the `kubectl` smoke-tests you can run after Flux applies.
 

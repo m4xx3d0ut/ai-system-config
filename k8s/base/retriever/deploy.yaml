@@ -18,7 +18,7 @@ spec:
       containers:
         - name: retriever
           image: reg.microk8s.core.home.arpa:32000/ai/retriever:1.0.0
-          imagePullPolicy: IfNotPresent
+          imagePullPolicy: Always
           ports:
             - name: http
               containerPort: 8080

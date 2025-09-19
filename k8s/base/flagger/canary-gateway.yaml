@@ -30,5 +30,5 @@ spec:
         url: http://flagger-loadtester.ai/
         timeout: 10s
         metadata:
-          cmd: "hey -z 45s -q 10 -c 2 http://gateway.ai:8080/healthz"
+          cmd: "hey -z 45s -q 10 -c 2 http://gateway.ai:8080/v1/models"
 

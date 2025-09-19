@@ -4,19 +4,22 @@ namespace: ai
 resources:
   - ../../base/namespace.yaml
   - ../../base/networkpolicy.yaml
-  - ../../base/config-routing.yaml
-  - ../../base/config-flags.yaml
   - ../../base/config-otel-resource.yaml
+  - ../../base/config-flags.yaml
+  - ../../base/config-routing.yaml
   - ../../base/config-schemas.yaml
+
+  # vLLM single-server + cachectl sidecar
+  - ../../base/vllm/single.yaml
+
+  # Gateway (include once; do not also include the whole dir)
   - ../../base/gateway/deploy.yaml
   - ../../base/gateway/service.yaml
-  - ../../base/gateway/ingress.yaml
-  - ../../base/gateway/hpa.yaml
-  - ../../base/retriever/deploy.yaml
-  - ../../base/retriever/service.yaml
-  - ../../base/retriever/hpa.yaml
-  - ../../base/leann-worker/deploy.yaml
-  - ../../base/flagger/canary-gateway.yaml
+
+  # (Temporarily disable until base is healthy)
+  # - ../../base/retriever/deploy.yaml
+  # - ../../base/retriever/service.yaml
+  # - ../../base/flagger/canary-gateway.yaml
 
 # Common labels/annotations (Optional)
 commonLabels:

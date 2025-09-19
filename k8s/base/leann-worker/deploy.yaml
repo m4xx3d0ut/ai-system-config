@@ -20,7 +20,7 @@ spec:
       containers:
         - name: leann
           image: reg.microk8s.core.home.arpa:32000/ai/leann-worker:1.0.0
-          imagePullPolicy: IfNotPresent
+          imagePullPolicy: Always
           env:
             - name: OTEL_SERVICE_NAME
               value: leann-worker

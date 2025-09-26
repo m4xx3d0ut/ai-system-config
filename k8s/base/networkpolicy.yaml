@@ -1,3 +1,4 @@
+# ai-system-config/k8s/base/networkpolicy.yaml
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -83,7 +84,7 @@ spec:
     - to:
         - podSelector: {}   # same namespace
 ---
-# Allow vLLM & gateway to reach the Internet for model/API traffic (443/80)
+# Allow vLLM/TGI & gateway to reach the Internet for model/API traffic (443/80)
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -92,14 +93,55 @@ metadata:
 spec:
   podSelector:
     matchExpressions:
-      - key: app.kubernetes.io/name
+      - key: ai.zlabs.dev/component
         operator: In
-        values: ["vllm", "gateway"]
+        values: ["vllm", "tgi", "gateway"]
   policyTypes: ["Egress"]
   egress:
     - to:
-        - ipBlock:
-            cidr: 0.0.0.0/0
+        - ipBlock: { cidr: 0.0.0.0/0 }
       ports:
         - { protocol: TCP, port: 443 }
         - { protocol: TCP, port: 80 }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-egress-kubeapi
+  namespace: ai
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: gateway
+  policyTypes: ["Egress"]
+  egress:
+    # Service IP (classic path)
+    - to:
+        - ipBlock: { cidr: 10.152.183.1/32 }
+      ports:
+        - { protocol: TCP, port: 443 }
+    # Node IP for MicroK8s apiserver (eBPF/DSR path)
+    - to:
+        - ipBlock: { cidr: 192.168.29.111/32 }
+      ports:
+        - { protocol: TCP, port: 16443 }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-gateway-admin-from-ai
+  namespace: ai
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: gateway
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ai
+      ports:
+        - protocol: TCP
+          port: 8080
+

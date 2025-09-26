@@ -6,10 +6,9 @@ metadata:
   annotations:
     kubernetes.io/ingress.class: nginx
     nginx.ingress.kubernetes.io/proxy-body-size: "4m"
-    nginx.ingress.kubernetes.io/rewrite-target: /
 spec:
   rules:
-    - host: aigw.core.home.arpa # TODO: add DNS record
+    - host: aigw.core.home.arpa
       http:
         paths:
           - path: /

@@ -10,14 +10,13 @@ metadata:
 data:
   routing.yaml: |
     default:
-      # task → model weights (example)
-      classify:
-        - model: local:small
-          weight: 80
-        - model: api:gpt-4o-mini
-          weight: 20
       chat:
-        - model: api:gpt-4.1-mini
+        - model: local:zai-org/glm-edge-1.5b-chat
+          weight: 60
+        - model: local:zai-org/glm-edge-4b-chat
+          weight: 40
+      classify:
+        - model: local:zai-org/glm-edge-1.5b-chat
           weight: 100
     thresholds:
       escalate_on_confidence_below: 0.6

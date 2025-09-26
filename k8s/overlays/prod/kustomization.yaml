@@ -8,13 +8,20 @@ resources:
   - ../../base/config-flags.yaml
   - ../../base/config-routing.yaml
   - ../../base/config-schemas.yaml
+  - ../../base/shared.yaml
 
   # vLLM single-server + cachectl sidecar
-  - ../../base/vllm/single.yaml
+  # - ../../base/vllm/single.yaml
+
+  # Include specific model deployments
+  - ../../base/tgi
+  - ../../base/vllm
 
   # Gateway (include once; do not also include the whole dir)
+  - ../../base/gateway/rbac.yaml
   - ../../base/gateway/deploy.yaml
   - ../../base/gateway/service.yaml
+  - ../../base/gateway/hpa.yaml
 
   # (Temporarily disable until base is healthy)
   # - ../../base/retriever/deploy.yaml

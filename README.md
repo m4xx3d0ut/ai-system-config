@@ -5,7 +5,7 @@
 > 📌 **Conventions**
 >
 > * Namespace: `ai`
-> * Your local registry: `reg.microk8s.core.home.arpa:32000`
+> * Your local registry: `registry.example.internal:32000`
 > * Alloy OTLP endpoint: `alloy.monitoring.svc.cluster.local:4317`
 > * Prometheus: `kube-prometheus-stack-prometheus.monitoring:9090` (adjust if different)
 > * Ingress class: `nginx`
@@ -294,7 +294,7 @@ spec:
       serviceAccountName: default
       containers:
         - name: gateway
-          image: reg.microk8s.core.home.arpa:32000/ai/gateway:1.0.0
+          image: registry.example.internal:32000/ai/gateway:1.0.0
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
@@ -396,7 +396,7 @@ metadata:
     nginx.ingress.kubernetes.io/rewrite-target: /
 spec:
   rules:
-    - host: gateway.core.home.arpa # change to your domain
+    - host: gateway.example.internal # change to your domain
       http:
         paths:
           - path: /
@@ -456,7 +456,7 @@ spec:
     spec:
       containers:
         - name: retriever
-          image: reg.microk8s.core.home.arpa:32000/ai/retriever:1.0.0
+          image: registry.example.internal:32000/ai/retriever:1.0.0
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
@@ -559,7 +559,7 @@ spec:
         accelerator: nvidia  # ensure scheduled on GPU node if available
       containers:
         - name: leann
-          image: reg.microk8s.core.home.arpa:32000/ai/leann-worker:1.0.0
+          image: registry.example.internal:32000/ai/leann-worker:1.0.0
           imagePullPolicy: IfNotPresent
           env:
             - name: OTEL_SERVICE_NAME
@@ -788,7 +788,7 @@ spec:
 ## 13) Quick smoke tests
 
 * `kubectl -n ai get deploy,svc,hpa,ingress` → all Ready.
-* Ingress DNS resolves; `curl -I http://gateway.core.home.arpa/healthz` → 200.
+* Ingress DNS resolves; `curl -I http://gateway.example.internal/healthz` → 200.
 * Tempo shows new traces for `gateway`/`retriever`.
 * Flagger Loadtester reachable: `kubectl -n ai port-forward svc/flagger-loadtester 8080:80` → GET `/` works.
 
@@ -1101,7 +1101,7 @@ spec:
       serviceAccountName: default
       containers:
         - name: gateway
-          image: reg.microk8s.core.home.arpa:32000/ai/gateway:1.0.0
+          image: registry.example.internal:32000/ai/gateway:1.0.0
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
@@ -1203,7 +1203,7 @@ metadata:
     nginx.ingress.kubernetes.io/rewrite-target: /
 spec:
   rules:
-    - host: gateway.core.home.arpa # change to your domain
+    - host: gateway.example.internal # change to your domain
       http:
         paths:
           - path: /
@@ -1263,7 +1263,7 @@ spec:
     spec:
       containers:
         - name: retriever
-          image: reg.microk8s.core.home.arpa:32000/ai/retriever:1.0.0
+          image: registry.example.internal:32000/ai/retriever:1.0.0
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
@@ -1366,7 +1366,7 @@ spec:
         accelerator: nvidia  # ensure scheduled on GPU node if available
       containers:
         - name: leann
-          image: reg.microk8s.core.home.arpa:32000/ai/leann-worker:1.0.0
+          image: registry.example.internal:32000/ai/leann-worker:1.0.0
           imagePullPolicy: IfNotPresent
           env:
             - name: OTEL_SERVICE_NAME
@@ -1582,7 +1582,7 @@ kubectl -n flux-system exec deploy/source-controller -- sh -c \
   | tee known_hosts
 ```
 
-> Alternative: run a short‑lived toolbox pod (`kubectl run -it toolbox --rm --image=alpine -- sh`) and run `ssh-keyscan -p 32222 gitea.core.home.arpa` inside it, then copy the output.
+> Alternative: run a short‑lived toolbox pod (`kubectl run -it toolbox --rm --image=alpine -- sh`) and run `ssh-keyscan -p 32222 gitea.example.internal` inside it, then copy the output.
 
 ### 2.3 Create the Secret in `flux-system`
 
@@ -1765,7 +1765,7 @@ On success Flagger shifts traffic and promotes; otherwise it rolls back.
     "apk add -q openssh-client || true; ssh -p 2222 -o StrictHostKeyChecking=yes git@gitea-ssh.git-local.svc.cluster.local -T" || true
   ```
 * **Kustomization `not ready`**: run `describe` to see the failing object; often missing CRDs (Flagger, Prometheus). Ensure your `dependsOn` brings them up first.
-* **Ingress 404**: confirm DNS for `gateway.core.home.arpa` (or your host), check NGINX Ingress logs, and that the Service `gateway` is Healthy.
+* **Ingress 404**: confirm DNS for `gateway.example.internal` (or your host), check NGINX Ingress logs, and that the Service `gateway` is Healthy.
 * **No traces/metrics**: verify Alloy OTLP endpoint in `config-otel-resource.yaml` and NetworkPolicy egress paths to `monitoring` ns.
 
 ---

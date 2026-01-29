@@ -19,7 +19,7 @@ spec:
       enableServiceLinks: false
       runtimeClassName: nvidia
       nodeSelector: { accelerator: nvidia }
-      terminationGracePeriodSeconds: 1200
+      terminationGracePeriodSeconds: 240
       containers:
         - name: vllm
           image: vllm/vllm-openai:latest
@@ -39,22 +39,20 @@ spec:
             - "--swap-space=4"                 # 4GB CPU RAM for overflow
             # - "--disable-log-requests"         # Reduce memory usage
           ports: [ { name: http, containerPort: 8000 }, { name: cachectl, containerPort: 8081 } ]
-          readinessProbe: { httpGet: { path: /v1/models, port: http }, initialDelaySeconds: 10, periodSeconds: 5, timeoutSeconds: 2 }
-          livenessProbe:  { httpGet: { path: /v1/models, port: http }, initialDelaySeconds: 1800, periodSeconds: 10, timeoutSeconds: 2 }
           resources:
             requests: { cpu: "8", memory: "24Gi", nvidia.com/gpu: "1" }
             limits:   { cpu: "16", memory: "48Gi", nvidia.com/gpu: "1" }
-          # readinessProbe:
-          #   httpGet: { path: "/v1/models", port: "http" }
-          #   initialDelaySeconds: 300  # 5 minutes for model load
-          #   periodSeconds: 10
-          #   timeoutSeconds: 5
-          #   failureThreshold: 60      # 10 more minutes of retries
-          # livenessProbe:
-          #   httpGet: { path: "/health", port: "http" }
-          #   initialDelaySeconds: 600  # 10 minutes before first check
-          #   periodSeconds: 30
-          #   timeoutSeconds: 5
+          readinessProbe:
+            httpGet: { path: "/v1/models", port: "http" }
+            initialDelaySeconds: 480  # 8 minutes for model load
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 60      # 10 more minutes of retries
+          livenessProbe:
+            httpGet: { path: "/health", port: "http" }
+            initialDelaySeconds: 600  # 10 minutes before first check
+            periodSeconds: 30
+            timeoutSeconds: 5
           volumeMounts: [ { name: hf-cache, mountPath: /root/.cache/huggingface } ]
       volumes: [ { name: hf-cache, persistentVolumeClaim: { claimName: hf-cache } } ]
 ---
@@ -69,4 +67,3 @@ spec:
   ports:
     - { name: openai, port: 8000, targetPort: 8000 }
     - { name: cachectl, port: 8081, targetPort: 8081 }
-

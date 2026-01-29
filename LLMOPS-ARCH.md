@@ -38,11 +38,20 @@
 
 Local models we support out of the box:
 
+Core chat:
+
 * `zai-org/glm-edge-1.5b-chat`
 * `zai-org/glm-edge-4b-chat`
 * `zai-org/GLM-4.5-Air`
 
-> You can add more by cloning a model Deployment + Service and registering it in gateway’s `LOCAL_MODELS` map.
+Coding (optional):
+
+* `Qwen/Qwen2.5-Coder-7B-Instruct`
+* `Qwen/Qwen2.5-Coder-14B-Instruct`
+* `bigcode/starcoder2-15b-instruct-v0.1`
+* `deepseek-ai/DeepSeek-Coder-V2-Lite-Instruct`
+
+> vLLM manifests live in `k8s/base/vllm`; TGI manifests live in `k8s/base/tgi`. When enabled in the gateway, `@tgi` selects the TGI backend.
 
 ---
 
@@ -215,7 +224,7 @@ spec:
             limits:   { cpu: "8", memory: "40Gi", nvidia.com/gpu: "1" }
           volumeMounts: [ { name: hf-cache, mountPath: /models } ]
         - name: cachectl
-          image: reg.microk8s.core.home.arpa:32000/ai/cachectl:0.1.0
+          image: registry.example.internal:32000/ai/cachectl:0.1.0
           env: [ { name: HF_DOWNLOAD_DIR, value: /models } ]
           ports: [ { name: cachectl, containerPort: 8081 } ]
           volumeMounts: [ { name: hf-cache, mountPath: /models } ]
@@ -280,7 +289,7 @@ spec:
       serviceAccountName: gateway
       containers:
         - name: gateway
-          image: reg.microk8s.core.home.arpa:32000/ai/gateway:0.1.0
+          image: registry.example.internal:32000/ai/gateway:0.1.0
           imagePullPolicy: Always
           env:
             - { name: POD_NAMESPACE,  valueFrom: { fieldRef: { fieldPath: metadata.namespace } } }
@@ -376,12 +385,12 @@ kubectl label node <gpu-node> accelerator=nvidia --overwrite
 
 ```bash
 # gateway
-docker build -t reg.microk8s.core.home.arpa:32000/ai/gateway:0.1.0 gateway
-docker push  reg.microk8s.core.home.arpa:32000/ai/gateway:0.1.0
+docker build -t registry.example.internal:32000/ai/gateway:0.1.0 gateway
+docker push  registry.example.internal:32000/ai/gateway:0.1.0
 
 # cachectl
-docker build -t reg.microk8s.core.home.arpa:32000/ai/cachectl:0.1.0 cachectl
-docker push  reg.microk8s.core.home.arpa:32000/ai/cachectl:0.1.0
+docker build -t registry.example.internal:32000/ai/cachectl:0.1.0 cachectl
+docker push  registry.example.internal:32000/ai/cachectl:0.1.0
 ```
 
 ### 4.3 Apply (Flux)
@@ -1000,8 +1009,8 @@ Patch `gateway/app.py`:
 **Scale up (hotload):**
 
 ```bash
-curl -s http://aigw.core.home.arpa/admin/hotload \
-  -H 'X-Admin-Token: testtesttesttest' -H 'Content-Type: application/json' \
+curl -s http://gateway.example.internal/admin/hotload \
+  -H 'X-Admin-Token: changeme' -H 'Content-Type: application/json' \
   -d '{"model":"local:zai-org/GLM-4.5-Air@nf4"}' | jq .
 ```
 
@@ -1015,7 +1024,7 @@ kubectl -n ai logs service/tgi-glm-4-5-air-nf4
 **Chat (OpenAI compat):**
 
 ```bash
-curl -s http://aigw.core.home.arpa/v1/chat/completions \
+curl -s http://gateway.example.internal/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -d '{
         "model":"local:zai-org/GLM-4.5-Air@nf4",
@@ -1027,8 +1036,8 @@ curl -s http://aigw.core.home.arpa/v1/chat/completions \
 **Scale down (unload):**
 
 ```bash
-curl -s http://aigw.core.home.arpa/admin/unload \
-  -H 'X-Admin-Token: testtesttesttest' -H 'Content-Type: application/json' \
+curl -s http://gateway.example.internal/admin/unload \
+  -H 'X-Admin-Token: changeme' -H 'Content-Type: application/json' \
   -d '{"model":"local:zai-org/GLM-4.5-Air@nf4"}' | jq .
 ```
 
@@ -1249,7 +1258,7 @@ kubectl -n ai run curltmp --rm -it --image=alpine:3.20 -- sh -lc '
 '
 
 # External test
-curl -s http://aigw.core.home.arpa/v1/chat/completions \
+curl -s http://gateway.example.internal/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{"model":"local:zai-org/glm-edge-4b-chat","messages":[{"role":"user","content":"hi"}],"max_tokens":16}' | jq .
 ```
@@ -1450,4 +1459,3 @@ volumes:
     hostPath: { path: /var/lib/ai/hf-cache, type: DirectoryOrCreate }
 # …and keep your nodeSelector so pods land on that node
 ```
-

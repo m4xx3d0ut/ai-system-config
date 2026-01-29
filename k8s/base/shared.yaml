@@ -5,7 +5,7 @@ metadata:
   namespace: ai
 type: Opaque
 stringData:
-  HUGGING_FACE_HUB_TOKEN: "CHANGEME"
+  HUGGING_FACE_HUB_TOKEN: "CHANGEME" # replace via SOPS/SealedSecrets or a CI secret
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -15,4 +15,3 @@ metadata:
 spec:
   accessModes: ["ReadWriteOnce"]
   resources: { requests: { storage: 50Gi } }
-

@@ -6,7 +6,7 @@ metadata:
   namespace: ai
 type: Opaque
 stringData:
-  HUGGING_FACE_HUB_TOKEN: "CHANGEME"
+  HUGGING_FACE_HUB_TOKEN: "CHANGEME" # replace via SOPS/SealedSecrets or a CI secret
 
 ---
 apiVersion: v1
@@ -89,7 +89,7 @@ spec:
             - { name: hf-cache, mountPath: /models }
 
         - name: cachectl
-          image: reg.microk8s.core.home.arpa:32000/ai/cachectl:0.1.0
+          image: registry.example.internal:32000/ai/cachectl:0.1.0
           env: [{ name: HF_DOWNLOAD_DIR, value: /models }]
           ports: [{ name: cachectl, containerPort: 8081 }]
           volumeMounts: [{ name: hf-cache, mountPath: /models }]
